@@ -1,0 +1,49 @@
+server:
+  port: ${PORT:8000}
+  shutdown: graceful
+
+spring:
+  application:
+    name: campus
+  datasource:
+    # SQLite 는 쓰기가 한 번에 하나뿐이다. WAL 로 읽기와 쓰기가 서로 막지 않게 하고,
+    # busy_timeout 으로 잠시 잠겨 있어도 오류 대신 기다리게 한다.
+    url: "jdbc:sqlite:${DB_PATH:/data/app.db}?journal_mode=WAL&busy_timeout=5000&synchronous=NORMAL"
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 4
+  jpa:
+    open-in-view: false
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate.temp.use_jdbc_metadata_defaults: false
+  sql:
+    init:
+      mode: always
+  jackson:
+    # API 계약의 필드 이름이 snake_case (device_id, received_at ...)
+    property-naming-strategy: SNAKE_CASE
+  mvc:
+    async:
+      request-timeout: -1
+
+app:
+  student-id: ${STUDENT_ID:}
+  mqtt:
+    host: ${MQTT_HOST:mosquitto}
+    port: ${MQTT_PORT:1883}
+    user: ${MQTT_USER:bridge}
+    password: ${MQTT_PW:bridge-dev-pass}
+    # 필수. 시뮬레이터 시작 화면의 prefix (예: inu/sb863). 채점 때도 바뀌지 않는다.
+    topic-prefix: ${MQTT_TOPIC_PREFIX:}
+  # 비워 두면 시작할 때 무작위로 만든다 (기본값을 코드에 적지 않는다)
+  jwt-secret: ${JWT_SECRET:}
+  viewer-password: ${VIEWER_PW:viewer-pass}
+  manager-password: ${MANAGER_PW:manager-pass}
+  retention-hours: 6
+  stale-seconds: 30
+  vent-stale-seconds: 90
+  ack-wait-ms: 3000
+  command-deadline-ms: 13000
