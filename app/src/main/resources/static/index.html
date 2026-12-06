@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스마트 캠퍼스 대시보드</title>
+<style>
+  :root { --bg:#f4f6f9; --card:#fff; --ink:#1d2733; --mute:#6b7785; --line:#e1e6ec;
+          --ok:#1a9d5a; --warn:#d98a00; --bad:#d6423a; --accent:#2457c5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:14px/1.45 "Segoe UI","Malgun Gothic",system-ui,sans-serif; }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:10px 20px;
+           display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; }
+  .meta { color:var(--mute); font-size:12.5px; }
+  .grow { flex:1; }
+  .pill { display:inline-block; padding:1px 9px; border-radius:10px; font-size:12px; color:#fff; }
+  .online { background:var(--ok); } .stale { background:var(--warn); } .offline { background:var(--bad); }
+  .live { background:var(--mute); } .live.on { background:var(--ok); }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:6px;
+           padding:4px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  #login { max-width:340px; margin:80px auto; background:var(--card); border:1px solid var(--line);
+           border-radius:10px; padding:24px; }
+  #login h2 { margin:0 0 14px; font-size:18px; }
+  #login label { display:block; margin:10px 0 4px; color:var(--mute); font-size:12.5px; }
+  #login input { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  #login button { width:100%; margin-top:16px; padding:8px; }
+  #err { color:var(--bad); min-height:20px; margin-top:8px; font-size:13px; }
+  main { display:grid; grid-template-columns: 1fr 340px; gap:16px; padding:16px 20px; align-items:start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  #rooms { display:grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .card h3 { margin:0 0 8px; font-size:15px; display:flex; justify-content:space-between; }
+  .dev { display:grid; grid-template-columns: 82px 1fr 74px; gap:2px 10px; padding:7px 0;
+         border-top:1px solid var(--line); align-items:center; }
+  .dev:first-of-type { border-top:0; }
+  .dev .id { font-weight:600; }
+  .dev .type { color:var(--mute); font-size:12px; }
+  .dev .val { font-variant-numeric: tabular-nums; }
+  .dev .ago { color:var(--mute); font-size:11.5px; }
+  .dev .st { text-align:right; }
+  .dev .spark { grid-column: 1 / 4; height:26px; }
+  .dev .ctl { grid-column: 1 / 4; display:flex; gap:8px; align-items:center; font-size:12.5px; color:var(--mute); }
+  svg.spark { width:100%; height:26px; display:block; }
+  svg.spark polyline { fill:none; stroke:var(--accent); stroke-width:1.5; }
+  #side .card { margin-bottom:14px; }
+  #side h3 { margin:0 0 8px; font-size:15px; }
+  .alert { padding:7px 0; border-top:1px solid var(--line); }
+  .alert:first-child { border-top:0; }
+  .alert b { color:var(--bad); }
+  .alert .t { color:var(--mute); font-size:12px; }
+  .empty { color:var(--mute); }
+  #toast { position:fixed; right:18px; bottom:18px; background:#1d2733; color:#fff; padding:9px 14px;
+           border-radius:8px; opacity:0; transition:opacity .25s; pointer-events:none; max-width:360px; }
+  #toast.show { opacity:.95; }
+</style>
+</head>
+<body>
+
+<section id="login" hidden>
+  <h2>스마트 캠퍼스 로그인</h2>
+  <label for="u">아이디</label>
+  <input id="u" value="viewer" autocomplete="username">
+  <label for="p">비밀번호</label>
+  <input id="p" type="password" autocomplete="current-password">
+  <button class="primary" id="go">로그인</button>
+  <div id="err"></div>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <h1>스마트 캠퍼스 대시보드</h1>
+    <span class="meta" id="info"></span>
+    <span class="grow"></span>
+    <span class="meta" id="last">수신 대기 중</span>
+    <span class="pill live" id="live">SSE 연결 중</span>
+    <span class="meta" id="who"></span>
+    <button id="out">로그아웃</button>
+  </header>
+  <main>
+    <div id="rooms"></div>
+    <aside id="side">
+      <div class="card"><h3>경보</h3><div id="alerts"><div class="empty">아직 경보가 없습니다</div></div></div>
+    </aside>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+const API = '/api/v1';
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ALERT_LABEL = { overheat:'과열', co2_high:'CO2 과다', overload:'전력 과부하',
+                      over_capacity:'정원 초과', door_open_long:'문 열림 지속', fall:'낙상' };
+const STATUS_LABEL = { online:'정상', stale:'지연', offline:'끊김' };
+const SPARK = { env:'temperature', co2:'co2', occupancy:'count', power:'power' };
+
+let token = sessionStorage.getItem('token');
+let role = sessionStorage.getItem('role');
+let es = null, dirty = false;
+const devices = {};          // device_id → {id,type,room,status,last_seen,last,hist}
+let alerts = [];
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 3500);
+}
+const hhmmss = (ms) => new Date(ms).toLocaleTimeString('ko-KR', { hour12:false });
+
+async function api(path, opt = {}) {
+  const res = await fetch(API + path, { ...opt,
+    headers: { 'Content-Type':'application/json', ...(token ? { Authorization:'Bearer ' + token } : {}), ...(opt.headers || {}) } });
+  if (res.status === 401 && token) { logout(); throw new Error('로그인이 만료되었습니다'); }
+  return res;
+}
+
+// ── 로그인 ──
+function showLogin() { $('#login').hidden = false; $('#app').hidden = true; }
+function logout() {
+  sessionStorage.clear(); token = role = null;
+  if (es) es.close();
+  showLogin();
+}
+$('#go').onclick = async () => {
+  $('#err').textContent = '';
+  const res = await fetch(API + '/auth/login', { method:'POST', headers:{ 'Content-Type':'application/json' },
+    body: JSON.stringify({ username: $('#u').value, password: $('#p').value }) });
+  if (!res.ok) { $('#err').textContent = res.status === 401 ? '아이디 또는 비밀번호가 틀렸습니다' : '로그인 실패 (' + res.status + ')'; return; }
+  const j = await res.json();
+  token = j.access_token; role = j.role;
+  sessionStorage.setItem('token', token); sessionStorage.setItem('role', role);
+  start();
+};
+$('#p').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#go').click(); });
+$('#out').onclick = logout;
+
+// ── 시작 ──
+async function start() {
+  $('#login').hidden = true; $('#app').hidden = false;
+  $('#who').textContent = '계정: ' + role + (role === 'manager' ? ' (제어 가능)' : ' (조회 전용)');
+  try {
+    const info = await (await api('/info')).json();
+    $('#info').textContent = '학번 ' + info.student_id + ' · ' + info.topic_prefix;
+    const list = await (await api('/devices')).json();
+    for (const d of list) devices[d.device_id] = { id:d.device_id, type:d.type, room:d.room, status:d.status, last_seen:d.last_seen, last:null, hist:[] };
+    await Promise.all(list.filter((d) => SPARK[d.type] || d.type === 'door' || d.type === 'vent').map(loadHistory));
+    alerts = (await (await api('/alerts')).json()).items.slice(-30).reverse();
+  } catch (e) { toast(e.message); return; }
+  dirty = true;
+  connectSse();
+  setInterval(pollDevices, 5000);
+}
+
+async function loadHistory(d) {
+  const res = await api('/readings?device_id=' + encodeURIComponent(d.device_id) + '&from=' + (Date.now() - 300000) + '&limit=200');
+  if (!res.ok) return;
+  const items = (await res.json()).items;
+  const dev = devices[d.device_id];
+  for (const it of items) { dev.last = it.data; pushHist(dev, it.data); }
+}
+function pushHist(dev, data) {
+  const k = SPARK[dev.type]; if (!k || typeof data[k] !== 'number') return;
+  dev.hist.push(data[k]); if (dev.hist.length > 60) dev.hist.shift();
+}
+async function pollDevices() {
+  try {
+    const list = await (await api('/devices')).json();
+    for (const d of list) {
+      const dev = devices[d.device_id] || (devices[d.device_id] = { id:d.device_id, type:d.type, room:d.room, last:null, hist:[] });
+      dev.status = d.status; dev.last_seen = d.last_seen; dev.room = d.room;
+    }
+    dirty = true;
+  } catch (e) { /* 다음 주기에 다시 */ }
+}
+
+// ── 실시간 (SSE) ──
+function connectSse() {
+  // EventSource 는 헤더를 못 붙이므로 토큰을 쿼리로 보낸다 (계약 1절)
+  es = new EventSource(API + '/events?token=' + encodeURIComponent(token));
+  es.onopen = () => { const l = $('#live'); l.textContent = 'SSE 연결됨'; l.classList.add('on'); };
+  es.onerror = () => { const l = $('#live'); l.textContent = 'SSE 재연결 중'; l.classList.remove('on'); };
+  es.addEventListener('reading', (e) => {
+    const m = JSON.parse(e.data); const dev = devices[m.device_id]; if (!dev) return;
+    dev.last = m.data; dev.last_seen = Date.now(); pushHist(dev, m.data);
+    $('#last').textContent = '마지막 수신 ' + hhmmss(Date.now()); dirty = true;
+  });
+  es.addEventListener('status', (e) => {
+    const m = JSON.parse(e.data); const dev = devices[m.device_id]; if (dev) { dev.status = m.status; dirty = true; }
+  });
+  es.addEventListener('alert', (e) => {
+    const a = JSON.parse(e.data); alerts.unshift(a); alerts = alerts.slice(0, 30);
+    toast('경보: ' + (ALERT_LABEL[a.type] || a.type) + ' · ' + a.device_id); dirty = true;
+  });
+}
+
+// ── 화면 그리기 ──
+function summary(d) {
+  const x = d.last; if (!x) return '—';
+  switch (d.type) {
+    case 'env': return x.temperature + '°C · ' + x.humidity + '%';
+    case 'co2': return x.co2 + ' ppm';
+    case 'occupancy': return x.count + ' / ' + x.capacity + '명';
+    case 'door': return x.state === 'open' ? '열림' : '닫힘';
+    case 'power': return x.power + ' W';
+    case 'imu': return '센서 샘플 수신';
+    case 'vent': return x.state === 'on' ? '켜짐' : '꺼짐';
+    default: return '—';
+  }
+}
+function spark(h) {
+  if (h.length < 2) return '';
+  const lo = Math.min(...h), hi = Math.max(...h), span = (hi - lo) || 1;
+  const pts = h.map((v, i) => (i / (h.length - 1) * 100).toFixed(1) + ',' + (24 - (v - lo) / span * 22).toFixed(1)).join(' ');
+  return '<svg class="spark" viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="' + pts + '"/></svg>';
+}
+function ago(ms) { if (!ms) return '수신 없음'; const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s + '초 전'; }
+
+function render() {
+  const rooms = {};
+  for (const d of Object.values(devices)) (rooms[d.room] = rooms[d.room] || []).push(d);
+  let html = '';
+  for (const room of Object.keys(rooms).sort()) {
+    html += '<div class="card"><h3><span>' + esc(room) + '</span></h3>';
+    for (const d of rooms[room].sort((a, b) => a.id.localeCompare(b.id))) {
+      html += '<div class="dev"><div><div class="id">' + esc(d.id) + '</div><div class="type">' + esc(d.type) + '</div></div>'
+        + '<div><div class="val">' + esc(summary(d)) + '</div><div class="ago">' + esc(ago(d.last_seen)) + '</div></div>'
+        + '<div class="st"><span class="pill ' + esc(d.status) + '">' + esc(STATUS_LABEL[d.status] || d.status) + '</span></div>';
+      if (SPARK[d.type]) html += '<div class="spark">' + spark(d.hist) + '</div>';
+      if (d.type === 'vent') {
+        html += '<div class="ctl">' + (role === 'manager'
+          ? '<button data-cmd="on" data-id="' + esc(d.id) + '">켜기</button><button data-cmd="off" data-id="' + esc(d.id) + '">끄기</button>'
+          : '<span>제어 권한 없음 (manager 계정만 가능)</span>') + '</div>';
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+  }
+  $('#rooms').innerHTML = html || '<div class="empty">기기 정보를 기다리는 중…</div>';
+  $('#alerts').innerHTML = alerts.length ? alerts.map((a) =>
+    '<div class="alert"><b>' + esc(ALERT_LABEL[a.type] || a.type) + '</b> · ' + esc(a.device_id) + ' (' + esc(a.room) + ')'
+    + '<div class="t">' + esc(hhmmss(a.created_at)) + ' · ' + esc(a.message || '') + '</div></div>').join('')
+    : '<div class="empty">아직 경보가 없습니다</div>';
+}
+setInterval(() => { if (!$('#app').hidden && dirty) { dirty = false; render(); } }, 500);
+setInterval(() => { dirty = true; }, 1000);   // "N초 전" 갱신
+
+// ── 환기장치 명령 ──
+$('#rooms').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-cmd]'); if (!b) return;
+  b.disabled = true;
+  try {
+    const res = await api('/devices/' + encodeURIComponent(b.dataset.id) + '/commands', { method:'POST',
+      headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ action: b.dataset.cmd }) });
+    if (res.status === 403) toast('권한이 없습니다 (manager 계정만 제어할 수 있습니다)');
+    else if (!res.ok) toast('명령 실패 (' + res.status + ')');
+    else { const j = await res.json(); toast('환기장치 ' + b.dataset.id + ' → ' + j.state + ' (' + j.result + ')'); }
+  } catch (err) { toast(err.message); }
+  b.disabled = false;
+});
+
+if (token) start(); else showLogin();
+</script>
+</body>
+</html>
